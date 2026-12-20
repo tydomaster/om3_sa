@@ -1,0 +1,49 @@
+@startuml
+title Запись по ДМС: ключевой сценарий
+autonumber
+actor "Пациент" as P
+participant "Мобильное приложение" as App
+participant "Сервис заявок" as Req
+participant "Сервис покрытия" as Cov
+participant "Система клиники" as Cl
+participant "Система страховой" as Ins
+participant "Кабинет оператора" as Op
+actor "Оператор страховой" as OpU
+participant "Сервис уведомлений" as N
+
+P -> App: выбрать врача, слот, услугу
+App -> Req: sync REST: создать заявку\n{patientId, policyId, doctorId, slotId, serviceCode}
+Req -> Cl: sync: удержать слот\n{slotId, holdUntil}
+Cl --> Req: слот удержан
+Req -> Cov: sync: проверить покрытие\n{policyId, serviceCode, clinicId}
+Cov --> Req: {result: covered / manual / not_covered}
+Req --> App: статус заявки
+alt Покрыто автоматически
+  Req ->> Ins: async: запрос гарантийного письма\n{requestId, policyId, serviceCode, clinicId}
+  Ins -->> Req: async callback: письмо\n{letterId, validTo}
+  Req -> Cl: sync: подтвердить запись\n{slotId, letterId}
+  Cl --> Req: {bookingId}
+  Req ->> N: async: статус CONFIRMED
+  N ->> P: push: запись подтверждена
+else Нужна ручная проверка
+  Req ->> Op: async: задача в очередь\n{requestId, policyId, serviceCode, holdUntil}
+  Req ->> N: async: статус ON_REVIEW
+  OpU -> Op: manual: открыть заявку в рабочее время
+  opt Нужны документы
+    Op -> Req: sync: запрос документов {requestId, docType}
+    Req ->> N: async: статус NEED_DOCS
+    P -> App: загрузить документы
+    App -> Req: sync REST: документы {requestId, files}
+  end
+  OpU -> Op: manual: решение
+  Op -> Req: sync: решение\n{requestId, decision, reason}
+  note over Req: при одобрении дальше шаги как в ветке "Покрыто автоматически"
+else Не покрыто
+  Req -> Cl: sync: снять удержание {slotId}
+  Req ->> N: async: статус REJECTED {reason}
+end
+opt Срок удержания истек до решения
+  Req -> Cl: sync: снять удержание {slotId}
+  Req ->> N: async: статус EXPIRED, предложить другой слот
+end
+@enduml
